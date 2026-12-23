@@ -192,10 +192,10 @@ _PROXY_DONE = [False]
 # 原版 ext.msg 默认配置（解密 DJ.json 里 csp_Guazi 的 ext.msg 所得），
 # 备注 / 线路前缀 / 简介前缀都取自这里；ext 传 msg 时以 msg 为准。
 DEFAULT_JIDUO = {
-    "vle": "半糖碎光提示完全免费", "wwn": "半糖碎光", "grm": "半糖碎光",
-    "hnd": "半糖碎光为您介绍剧情👉", "zya": "1", "nkw": "半糖碎光在线",
-    "ztl": "https://img-api.wuxie.de/acg/13/sp", "wca": "半糖碎光",
-    "mgg": "I am 半糖碎光",
+    "vle": "提示完全免费", "wwn": "", "grm": "",
+    "hnd": "", "zya": "1", "nkw": "在线",
+    "ztl": "https://img-api.wuxie.de/acg/13/sp", "wca": "",
+    "mgg": "I am ",
 }
 _EPISODE_TYPES = ("电视剧", "动漫", "综艺", "短剧", "AI漫剧")
 
@@ -935,11 +935,6 @@ class Spider(_BaseSpider):
                 self.jiduo = parse_jiduo(str(cfg["msg"]))
             except Exception:
                 self.jiduo = dict(DEFAULT_JIDUO)
-        # 改名：ext.msg 解出来的字眼里出现的“集多”统一换成“半糖碎光”。
-        if self.jiduo.get("grm", "").find("集多") >= 0:
-            self.jiduo = {k: (v.replace("集多", "半糖碎光")
-                              if isinstance(v, str) else v)
-                          for k, v in self.jiduo.items()}
         self._load_device()
         self._init_budget_deadline = time.time() + 45
         return self.getName()
@@ -1405,7 +1400,9 @@ class Spider(_BaseSpider):
             p = (host or self.hosts[0]).rstrip("/") + p
         elif not p.lower().startswith("http"):
             p = (host or self.hosts[0]).rstrip("/") + "/" + p.lstrip("/")
-        # 原版就是站点原图，不额外拼 @User-Agent（拼了会改变原封面地址）
+        # 拼 @User-Agent 以通过图片 CDN 的防盗链（老版做法），修复海报墙不显示
+        if "@User-Agent=" not in p:
+            p += "@User-Agent=Dalvik/2.1.0"
         return p
 
     def _iter_items(self, obj):
@@ -1449,10 +1446,11 @@ class Spider(_BaseSpider):
             continu = 1
         pic = self._pick(it, ("vod_pic", "c_pic", "pic", "vod_pic_thumb",
                               "img", "cover", "vod_pic_slide"))
+        wwn = self.jiduo.get("wwn") or ""
         return {"vod_id": "%s/%d" % (vid, continu), "vod_name": name,
                 "vod_pic": self._img(pic),
-                "vod_remarks": "%s更新至%d集" % (
-                    self.jiduo.get("wwn") or "半糖碎光", continu)}
+                "vod_remarks": "%s更新至%d集" % (wwn, continu) if wwn
+                else "更新至%d集" % continu}
 
     def _vod_list(self, obj):
         out = []
@@ -1612,7 +1610,7 @@ class Spider(_BaseSpider):
             out.append(g)
         for i, g in enumerate(out):
             if not g.get("name"):
-                g["name"] = "%s%d" % (self.jiduo.get("grm") or "半糖碎光", i + 1)
+                g["name"] = "线路%d" % (i + 1)
         self._uri_lines[vid] = out
         return out
 
@@ -1797,7 +1795,7 @@ class Spider(_BaseSpider):
             return {"list": []}
         lines = self._lines(vid)
         play_from, play_url = [], []
-        grm = self.jiduo.get("grm") or "半糖碎光"
+        grm = self.jiduo.get("grm") or ""
         for ln in lines:
             eps = []
             for idx, ep in enumerate(ln.get("eps") or []):
@@ -1816,7 +1814,11 @@ class Spider(_BaseSpider):
                 eps.append(name + "$" + b64)
             if eps:
                 line_name = _sanitize(ln.get("name"))
-                play_from.append("%s-%s" % (grm, line_name) if line_name else grm)
+                if grm and line_name:
+                    src = "%s-%s" % (grm, line_name)
+                else:
+                    src = grm or line_name or "线路%d" % (len(play_from) + 1)
+                play_from.append(src)
                 play_url.append("#".join(eps))
         item = {
             "vod_id": vid,
@@ -2015,7 +2017,8 @@ class Spider(_BaseSpider):
         name = _sanitize(payload.get("n"))
         idx = payload.get("i")
         fl = _sanitize(flag)
-        pref = (self.jiduo.get("grm") or "") + "-"
+        _grm = self.jiduo.get("grm") or ""
+        pref = (_grm + "-") if _grm else ""
         if pref and fl.startswith(pref):
             fl = fl[len(pref):]
         for ln in lines:
