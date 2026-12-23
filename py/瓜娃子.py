@@ -199,6 +199,12 @@ DEFAULT_JIDUO = {
 }
 _EPISODE_TYPES = ("电视剧", "动漫", "综艺", "短剧", "AI漫剧")
 
+# 海报图床 images.67c6c7a.com 的 DNS 在国内被污染（系统 DNS 给假 IP），
+# 壳用 Glide 加载海报时走系统 DNS，拿不到真 IP 导致海报墙空白。
+# 这里经 DNS 正常的图床代理回源；设为 "" 即关闭代理、改回原图直链。
+# 备选同服务别名：https://wsrv.nl/?url=
+IMG_PROXY = "https://images.weserv.nl/?url="
+
 # ============================== 基础工具 ==============================
 def _clean_str(s):
     if s is None:
@@ -1400,7 +1406,11 @@ class Spider(_BaseSpider):
             p = (host or self.hosts[0]).rstrip("/") + p
         elif not p.lower().startswith("http"):
             p = (host or self.hosts[0]).rstrip("/") + "/" + p.lstrip("/")
-        # 拼 @User-Agent 以通过图片 CDN 的防盗链（老版做法），修复海报墙不显示
+        # 经图床代理回源，绕开海报域名 DNS 污染；代理后目标图不带协议头
+        if IMG_PROXY and p.lower().startswith("http"):
+            src = re.sub(r"^https?://", "", p, flags=re.I)
+            p = IMG_PROXY + urllib.parse.quote(src, safe="/:")
+        # 拼 @User-Agent 以通过图片 CDN 的防盗链（老版做法）
         if "@User-Agent=" not in p:
             p += "@User-Agent=Dalvik/2.1.0"
         return p
