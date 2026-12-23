@@ -28,6 +28,9 @@ except ImportError:
 
 BASE = "http://103.45.132.22:19987/app/bn"
 UA = "Dalvik/2.1.0 (Linux; U; Android 11; Pixel 4)"
+# 客户端版本: 旧版 2.1.2 已被服务端停用(4612)，升级到 2.3.0 / 230
+APP_VERSION = "2.3.0"
+APP_VERSION_CODE = "230"
 
 # ============ 加密后端 (三级降级) ============
 _BACKEND = None
@@ -395,7 +398,8 @@ class GuluClient:
         self._booted = False
         self._last_search = 0
         self._last_m61 = 0        # m=61 (搜索/分类浏览) 全局节流时间戳
-        self.parse_apis = {}       # boot f7 解析接口配置 {名称: URL模板}
+        self.parse_apis = {}       # boot f7 解析接口配置 {名称: (URL模板, 返回字段名)}
+        self.route_by_src = {}     # boot f4 线路表 {源标识: (线路名, 接口名)}
 
     def _post(self, body, session_id="", handshake_key=""):
         req = urllib.request.Request(BASE + "/v2", data=body, method="POST")
@@ -447,10 +451,10 @@ class GuluClient:
         return True
 
     def boot(self):
-        """AppBoot — 三层嵌套设备信息; 不带版本号服务器返回 500 getAppVersion() on null"""
+        """AppBoot — 三层嵌套设备信息; 版本号须在服务端白名单内, 否则 4612"""
         aid = self.android_id.decode()
-        device_info = pb_str(1, "咕噜咕噜") + pb_str(2, "2.1.2") \
-                    + pb_str(3, "com.jymqfh.xee") + pb_str(4, aid) + pb_str(5, "212")
+        device_info = pb_str(1, "咕噜咕噜") + pb_str(2, APP_VERSION) \
+                    + pb_str(3, "com.jymqfh.xee") + pb_str(4, aid) + pb_str(5, APP_VERSION_CODE)
         device_state = pb_str(1, aid) + pb_var(2, 0) + pb_str(3, "11") \
                      + pb_str(4, "Pixel 4") + pb_str(5, "google/redfin/redfin:11/RQ3A.211001.001") \
                      + pb_str(6, "google") + pb_str(7, "redfin") + pb_var(8, 0) \
@@ -459,22 +463,31 @@ class GuluClient:
         boot_body = pb_str(1, "v1") + pb_str(2, "Android 11") + pb_str(3, "gulu") \
                   + pb_bytes(4, device_info) + pb_bytes(5, device_state)
         r = self.api(1, 0, boot_body)
-        self._booted = r is not None
-        # 提取解析接口配置 (f7: {f2:名称, f3:URL模板})
-        if r and r.get("payload"):
-            try:
-                self.parse_apis = {}
-                for f, w, v in pb_decode(r["payload"]):
-                    if f == 7 and w == 2:
-                        name = url = None
-                        for sf, sw, sv in pb_decode(v):
-                            if sf == 2 and sw == 2: name = _safe_str(sv)
-                            elif sf == 3 and sw == 2: url = _safe_str(sv)
-                        if name and url:
-                            self.parse_apis[name] = url
-            except Exception:
-                pass
+        # 成功时无 code 字段(f2)、msg=b"ok"；失败时 code=4612 须视为 boot 失败
+        self._booted = bool(r and r.get("msg") == b"ok" and r.get("code") in (None, 0, 200))
+        if self._booted and r.get("payload"):
+            self._parse_boot_config(r["payload"])
         return self._booted
+
+    def _parse_boot_config(self, payload):
+        """从 boot payload 动态提取解析接口表(f7)与线路表(f4)"""
+        api_tbl = {}
+        route_tbl = {}
+        for f, w, v in pb_decode(payload):
+            if w != 2:
+                continue
+            if f == 7:  # 解析接口: f2=名 f3=URL模板 f10=返回字段名(url/main_url)
+                d = {sf: _safe_str(sv) for sf, sw, sv in pb_decode(v) if sw == 2}
+                if d.get(2) and d.get(3):
+                    api_tbl[d[2]] = (d[3], d.get(10, "url"))
+            elif f == 4:  # 线路表: f2=线路名 f3=源标识 f4=接口名
+                d = {sf: _safe_str(sv) for sf, sw, sv in pb_decode(v) if sw == 2}
+                if d.get(3):
+                    route_tbl[d[3]] = (d.get(2, ""), d.get(4, ""))
+        if api_tbl:
+            self.parse_apis = api_tbl
+        if route_tbl:
+            self.route_by_src = route_tbl
 
     def api(self, service, method, body=b""):
         if self.key is None: return None
@@ -610,11 +623,54 @@ API_FALLBACK = {
     "咕噜4K":   "http://172.247.189.48:7788/dsxt/api.php?user=xt&key=e1234a9df0358c6d78f20721a1b7b055&j=b8582063bca37121&url=",
 }
 
+# 新版(2.3.0) boot f4 接口名与 f7 解析接口名的别名映射
+API_ALIAS = {
+    "新咕噜4K": "自建4K", "蚂蚁蓝光": "小蚂蚁",
+    "☆讯飞☆": "QQ", "☆奇趣☆": "IQY", "☆酷萌☆": "YK",
+    "☆果汁☆": "MG", "☆哔狸☆": "BL", "暴风": "BF",
+}
+# 密文前缀 -> boot f4 的源标识(f3)
+CIPHER_SRC = {
+    "xfy-": "newxfyun", "qsvip-": "qsvip", "NBY-": "NBY",
+    "vod_1080-": "vod_1080", "zy1080_01-": "zy1080_01",
+    "zijian_": "zijianm3u8", "tos-cn-i-": "tocyyds",
+    "PAN1-": "PAN1", "CO4K_": "CO4K", "rose_": "rose",
+    "qingshan-": "qingshan", "JP-": "JP",
+}
+# 密文前缀 -> f7 接口名 (boot 线路表缺失时的兜底)
+PREFIX_API = {
+    "xfy-": "自建4K", "qsvip-": "神话蓝光", "NBY-": "小蚂蚁",
+    "vod_1080-": "NN蓝光", "zy1080_01-": "OO蓝光",
+    "zijian_": "VIP4K", "PAN1-": "VIP4K",
+    "CO4K_": "咖啡4K", "rose_": "咖啡4K",
+}
+# 线路显示名 -> 源标识 (detailContent 填充, playerContent 反查)
+FLAG_SRC = {}
+
 def _cipher_prefix(url):
     """密文前缀识别: xfy-xxx / CO4K_xxx / NBY-xxx ..."""
-    for p in CIPHER_API:
+    for p in CIPHER_SRC:
         if url.startswith(p):
             return p
+    return None
+
+def _api_for(client, flag, cid):
+    """动态解析 (模板, 返回字段名)：优先 boot 线路表 -> 别名 -> f7 接口表，再前缀兜底"""
+    apis = (client.parse_apis if client else {})
+    route = (client.route_by_src if client else {})
+    src = FLAG_SRC.get(flag)
+    if src and src in route:
+        api_name = API_ALIAS.get(route[src][1], route[src][1])
+        if api_name in apis:
+            return apis[api_name]
+    p = _cipher_prefix(cid)
+    if p:
+        if p in CIPHER_SRC and CIPHER_SRC[p] in route:
+            api_name = API_ALIAS.get(route[CIPHER_SRC[p]][1], route[CIPHER_SRC[p]][1])
+            if api_name in apis:
+                return apis[api_name]
+        if p in PREFIX_API and PREFIX_API[p] in apis:
+            return apis[PREFIX_API[p]]
     return None
 
 def _get(client):
@@ -881,7 +937,8 @@ class Spider(_BaseSpider):
         vod["type_name"] = "/".join([g for g in genres if g][:4])
         # 剧集线路选择:
         #   明文 http 直链 (m3u8/官网) → 直接可播
-        #   密文 (xfy-/CO4K_/NBY-/qsvip-/qingshan-/JP-/rose_) → playerContent 调解析接口换直链
+        #   密文 → playerContent 依 boot 下发的线路表/接口表动态换直链
+        route = c.route_by_src if c else {}
         flags = []
         seen = set()
         for src_name, eps in sources:
@@ -889,13 +946,14 @@ class Spider(_BaseSpider):
             for nm, url in eps:
                 if url.startswith("http"):
                     keep.append((nm, url))          # 直链/网页
-                elif _cipher_prefix(url):
+                elif _cipher_prefix(url) or src_name in route:
                     keep.append((nm, url))          # 密文, 播放时解析
             if not keep:
                 continue
-            fname = LINE_NAMES.get(src_name, src_name)
+            fname = LINE_NAMES.get(src_name) or route.get(src_name, ("", ""))[0] or src_name
             if fname in seen: fname += "2"
             seen.add(fname)
+            FLAG_SRC[fname] = src_name
             pairs = [f"{nm}${u}" for nm, u in keep]
             flags.append((fname, "#".join(pairs)))
         if not flags:
@@ -965,11 +1023,20 @@ class Spider(_BaseSpider):
         if cid.startswith(("CO4K_", "rose_")) and "+" in cid and "%2B" not in cid:
             cid = cid.replace(" ", "+")
             cid = urllib.parse.quote(cid, safe=":,_-")
-        # 线路名优先路由 (xfyun/newxfyun 密文同为 xfy- 前缀但接口不同)
-        api_name = (FLAG_API.get(flag)
-                    or CIPHER_API.get(_cipher_prefix(cid)))
+        # 动态路由: boot 下发的线路表/接口表优先, 再旧版静态表兜底
         c = _get(None)
-        tmpl = (c.parse_apis.get(api_name) if c else None) or API_FALLBACK.get(api_name)
+        info = _api_for(c, flag, cid)
+        tmpl, field = ("", "url")
+        if info:
+            tmpl, field = info
+        else:
+            api_name = (FLAG_API.get(flag)
+                        or CIPHER_API.get(_cipher_prefix(cid)))
+            old = (c.parse_apis.get(api_name) if c else None) or API_FALLBACK.get(api_name)
+            if isinstance(old, tuple):
+                tmpl, field = old
+            elif isinstance(old, str):
+                tmpl, field = old, "url"
         if not tmpl:
             return {"parse": 0, "url": "", "header": {"User-Agent": UA}}
         for _attempt in range(2):
@@ -982,13 +1049,15 @@ class Spider(_BaseSpider):
                 got = ""
                 try:
                     j = json.loads(txt)
-                    got = (j.get("url") or "").strip()
+                    for k in (field, "url", "main_url", "play_url", "m3u8"):
+                        if j.get(k):
+                            got = str(j[k]).strip()
+                            break
                 except Exception:
-                    m = re.search(r'"url"\s*:\s*"([^"]+)"', txt)
+                    m = re.search(r'"(?:%s|url|main_url)"\s*:\s*"([^"]+)"' % field, txt)
                     got = m.group(1) if m else ""
                 if got:
                     got = got.replace("\\/", "/")
-                    # 新咕噜4K 返回的 m.php 本身就是 m3u8 播放列表
                     return {"parse": 0, "url": got,
                             "header": {"User-Agent": UA}}
             except Exception:
