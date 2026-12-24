@@ -1,335 +1,25 @@
- # -*- coding: utf-8 -*-
-
-import sys
+# -*- coding: utf-8 -*-
+# by @鍡峰憸
 import json
-import time
-import base64
-import hashlib
-import urllib3
-import concurrent.futures
-from urllib.parse import quote
-from base.spider import Spider
+import random
+import sys
+from base64 import b64encode, b64decode
+from concurrent.futures import ThreadPoolExecutor
+
+# 寮曞叆 RSA 鍔犺В瀵嗘墍闇€妯″潡
 from Crypto.PublicKey import RSA
 from Crypto.Cipher import PKCS1_v1_5
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 sys.path.append('..')
+from base.spider import Spider
 
 class Spider(Spider):
-    host, userid, episode_list = '', '', []
-    
-    # ---------- 加密与签名相关常量 ----------
-    PUB_KEY_B64 = "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCoYt0BP77U+DM08BiI/QbSRIfxijXo85BTPqIM1Ow8BNwhLETzRIZ+dEwdWDbydG/PspgBAfRpGaYVdJYtvaC2JnoO8+Ik6qMWojfEJxSFLa0Pb0A892tun4gsxoEMjcreZ+YGyaBxAfqX0BSMfdrOgIYaZQjYrw9TRLlUT31QoQIDAQAB"
-    APP_SIGN_SHA1 = "09a8dc51639a31801af5f6418caebfabc695eb24"
-    DEVICE_ID = "2d590b9842d064a1"
-    
-    # RSA 私钥（用于解密响应）
-    PRIV_KEY_B64 = """MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCquQQ5r6+yJI8CDFkXRp8vUsdD45ov8EP12ooLs56ca2DQXaSNGS9910bAPVA9chkp0mKIvKqjAsHz5Tl9EeNPblarGEeJUIxpxZtiSqNTpvtiD/TjhpzuHYic7RAfQ/h7p/ypE8ymU42pYjsB5t26Mv6XgkLV+jzrSf73HlCuS0iMyLmt6zz3Mw9izM13EpB8iFLtfbbYymycKTx4RAmPQLwhNGex/AlUIYxXP4R2yyaa4W6mEtc6aME2QuzJFxPgP3HJ9NBx/LWVn4skxWjZ7zg+VRQRHnjyVaSLu3Z5gN5ITWCyE32qaHJa6WBahZj5jWhRyAG1bQ+xKJa8lBL5AgMBAAECggEAUwv9SjJ0PSwbhNuM2w23kcWquROWhYtTA91zGY4esehqB/IFgb2mpIh8Gje5OKqwIu/8jpd4SiOlRYdUF8sD0DfUYRZGdj2AkFNX6tBz8tVfo6wvbB6naA1lzzBij1L5JO3qsjS3cJFkb+kg2yP66AC2Z+0tpfk8eRhdtshAZwfcd1DEGt1uAvYL1eaUK9HRvpt9lPeGcHERDl2hBd4uyaF0K1O+zF9y59nYbTySWPxRZq3sFEE85xRMlstD7YZi7W2gKvMFRD4/FKmrZ3m7aKJRITtyKOyyPcYmepNv3Qv7kk59Pg38n2WWQ0Ra/bCH3E48YNCnQvZMpitkTfJhoQKBgQDbnROOYTP8OTJ6f/qhoGjxeO3x1VOaOp8l0x7b0SCfoqNGS0Cyiqj72BmJtPMPqSTjn6MmNzqbg1KOdhXyzNozs+i5ccW1M56j96mr5I/Z0FpE3oyIHNfDDBlf9M8YQqEF9oYxniYYft9oapO7cRQkHER6qpvnHTavwlv4m78CXwKBgQDHAjs2YlpKDdI1lcbZJCc7TwtH+Pd2bUki8YXafWNcPhITQHbOZjr310eK1QJC6GJncjkOqbX7yv3ivvTO35FZTQhuA1xEG1P00FG8bE0tHYPIwQHi9y0eA5cieMdo8E6XYria1mw/3fqSQEsfZyJlR32JQIoGAipM8iO1X2nZpwKBgDkMFIhnt5lNQk+P7wsNIDWZtDWdtJnboHuy29E+Abt2A/O+mI/IdRz2hau/1WO8DFkUnszOi+rZshhPlGP90rCbi1igtTrcrdjp/KkqNjPea5R4OwkgdOu1uOG0NheXNzzVTQaWjk7Opjn5dWa7eP/oV+GFb/oZHJuLYVizHGsBAoGADA7rjZEKDYCm4w5PPSr+oY5ZjaPdQrS+gLqHtMRyN82fBMGcMUdqfUfzEstzVqCEDeaS5HuOBlK3bXzKkppjUTjksN3NQmcxgBz7RuJ9DqXCLXDcb2cwuafYCYOt+YLOEEgwDVm+t2P44dG5e46hO+fICH/7nP+WlpD5buz4GfMCgYB57r3g/6hi9WUDnfc7ZAzWMqR0EhJVYKYy+KFEtdIPzhkkIHq5RASe88E9kzoGoZFdb3tIjvGZWcHerirrqWkMsuQtP/Qi0zjieid5tAPj+r4kbiCVTw0E0jnmPBzGInQi7lpeTTKnG1fbyS5lBS+WmHfIuzpECgCkxhaT+LJJkg=="""
 
-    headers = {
-        'User-Agent': "okhttp/4.12.0",
-        'Connection': "Keep-Alive",
-        'Accept-Encoding': "gzip",
-        'Content-Type': "application/json;charset=UTF-8",
-        'Cache-Control': "no-cache",
-        'token': "",
-        'deviceId': DEVICE_ID,
-        'client': "app",
-        'deviceType': "Android"
-    }
-
-    # ---------- RSA 加密 ----------
-    def rsa_encrypt(self, data: str) -> str:
-        key = RSA.import_key(base64.b64decode(self.PUB_KEY_B64))
-        cipher = PKCS1_v1_5.new(key)
-        encrypted = cipher.encrypt(data.encode('utf-8'))
-        return base64.b64encode(encrypted).decode('utf-8')
-
-    # ---------- RSA 解密（支持分块） ----------
-    def rsa_decrypt(self, encrypted_b64: str) -> str:
-        key = RSA.import_key(base64.b64decode(self.PRIV_KEY_B64))
-        cipher = PKCS1_v1_5.new(key)
-        encrypted_bytes = base64.b64decode(encrypted_b64)
-        block_size = 256
-        decrypted_parts = []
-        for i in range(0, len(encrypted_bytes), block_size):
-            block = encrypted_bytes[i:i+block_size]
-            decrypted_parts.append(cipher.decrypt(block, None))
-        return b''.join(decrypted_parts).decode('utf-8')
-
-    # ---------- 构建签名参数 ----------
-    def build_params_string(self, episode_id="", episode_index="", vid="", player_id="", type_id="", user_id=""):
-        return (f"episodeId{episode_id}"
-                f"episodeIndex{episode_index}"
-                f"id{vid}"
-                f"playerId{player_id}"
-                f"source0"
-                f"typeId{type_id}"
-                f"userId{user_id}")
-
-    def generate_sign(self, timestamp: str, params_str: str, device_id: str) -> str:
-        raw = f"SaltLSFBTimestamp{timestamp}Params{params_str}ClientappDeviceId{device_id}"
-        b64 = base64.b64encode(raw.encode('utf-8')).decode('utf-8')
-        md5 = hashlib.md5(b64.encode('utf-8')).hexdigest().upper()
-        return md5
-
-    def build_encrypted_headers(self, body_json: str, params_str: str) -> dict:
-        timestamp = str(int(time.time()))
-        encrypted_key = self.rsa_encrypt(body_json)
-        snjm = self.rsa_encrypt("113")
-        appsign = self.rsa_encrypt(self.APP_SIGN_SHA1)
-        sign = self.generate_sign(timestamp, params_str, self.DEVICE_ID)
-
-        headers = {
-            "snjm": snjm,
-            "appsign": appsign,
-            "timestamp": timestamp,
-            "sign": sign,
-            "deviceId": self.DEVICE_ID,
-            "token": self.headers.get('token', ''),
-            "client": "app",
-            "deviceType": "Android",
-            "Content-Type": "application/json;charset=UTF-8",
-            "Cache-Control": "no-cache",
-            "User-Agent": "okhttp/4.12.0"
-        }
-        return headers, {"key": encrypted_key}
-
-    # ---------- 原有接口（保持不变） ----------
-    def init(self, extend=''):
-        self.headers['deviceId'] = self.DEVICE_ID
-        self.host = 'http://qkys.qukanwh.com'
-        response = self.fetch(f'{self.host}/api/v1/app/user/visitorInfo', headers=self.headers).json()
-        self.userid = response['data']['id']
-        token = response['data']['token']
-        self.headers['token'] = token
-
-    def homeContent(self, filter):
-        response = self.post(f'{self.host}/api/v1/app/screen/screenType', headers=self.headers).json()
-        data = response['data']
-        classes = []
-        for i in data:
-            classes.append({'type_id': i['id'], 'type_name': i['name']})
-        return {'class': classes}
-
-    def homeVideoContent(self):
-        response = self.post(f'{self.host}/api/v1/app/recommend/recommendList', headers=self.headers).json()
-        data = response['data']
-        videos = []
-        with concurrent.futures.ThreadPoolExecutor() as executor:
-            future_to_id = {
-                executor.submit(
-                    self.post,
-                    f'{self.host}/api/v1/app/recommend/recommendSubList',
-                    data=json.dumps({
-                        "condition": item['id'],
-                        "pageNum": 1,
-                        "pageSize": 6
-                    }),
-                    headers=self.headers
-                ): item['id'] for item in data
-            }
-            for future in concurrent.futures.as_completed(future_to_id):
-                try:
-                    response = future.result().json()
-                    for video in response['data']['records']:
-                        videos.append({
-                            "vod_id": video['id'],
-                            "vod_name": video['name'],
-                            "vod_pic": video['cover']
-                        })
-                except Exception as e:
-                    print(f"Request failed for item {future_to_id[future]}: {str(e)}")
-        return {'list': videos}
-
-    def categoryContent(self, tid, pg, filter, extend):
-        payload = {
-            "condition": {
-                "classify": "",
-                "region": "",
-                "sreecnTypeEnum": "NEWEST",
-                "typeId": tid,
-                "year": ""
-            },
-            "pageNum": pg,
-            "pageSize": 40
-        }
-        response = self.post(f'{self.host}/api/v1/app/screen/screenMovie', data=json.dumps(payload), headers=self.headers).json()
-        videos = []
-        for i in response['data']['records']:
-            videos.append({
-                "vod_id": i['id'],
-                "vod_name": i['name'],
-                "vod_pic": i['cover'],
-                "vod_remarks": i['area'],
-                "vod_year": i['year']
-            })
-        return {'list': videos, 'page': pg}
-
-    def searchContent(self, key, quick, pg='1'):
-        payload = {
-            "condition": {
-                "value": key
-            },
-            "pageNum": pg,
-            "pageSize": 40
-        }
-        response = self.post(f'{self.host}/api/v1/app/search/searchMovie', data=json.dumps(payload), headers=self.headers).json()
-        videos = []
-        for i in response['data']['records']:
-            videos.append({
-                'vod_id': i['id'],
-                'vod_name': i['name'],
-                'vod_pic': i['cover'],
-                'vod_remarks': i['area'],
-                'vod_year': i['year'],
-                'vod_area': i['area'],
-                'vod_content': i['desc']
-            })
-        return {'list': videos, 'page': pg}
-
-    # ---------- 详情页（已集成解密） ----------
-    def detailContent(self, ids):
-        type_id = "M15"  # 注意：原脚本写死为 M17，可根据需要修改
-        vid = ids[0]
-        body = {
-            "id": vid,
-            "source": 0,
-            "typeId": type_id,
-            "userId": self.userid,
-            "episodeId": "",
-            "episodeIndex": "",
-            "playerId": ""
-        }
-        body_json = json.dumps(body, separators=(',', ':'))
-        params_str = self.build_params_string(
-            episode_id="",
-            episode_index="",
-            vid=str(vid),
-            player_id="",
-            type_id=type_id,
-            user_id=str(self.userid)
-        )
-        headers, payload = self.build_encrypted_headers(body_json, params_str)
-
-        # 发送加密请求
-        resp_raw = self.post(f'{self.host}/api/v1/app/play/movieDetails', data=json.dumps(payload), headers=headers).json()
-        encrypted_data = resp_raw.get('data')
-        if not encrypted_data:
-            raise Exception("响应中 data 为空")
-        # 解密 data 字段
-        decrypted_json_str = self.rsa_decrypt(encrypted_data)
-        data = json.loads(decrypted_json_str)
-
-        # 后续处理与原脚本相同
-        currentplayerid = data['playerId']
-        play_urls = []
-        play_url = []
-        show = []
-        for i in data['episodeList']:
-            play_url.append(f"{i['episode']}${ids[0]}@{currentplayerid}@{i['id']}@episode")
-        play_urls.append('#'.join(play_url))
-        moviePlayerList = data['moviePlayerList']
-        for i2 in moviePlayerList:
-            if i2['id'] == currentplayerid:
-                show.append(i2['moviePlayerName'])
-        for j in moviePlayerList:
-            playerid = j['id']
-            episodeTotal = j.get('episodeTotal')
-            if playerid == currentplayerid or episodeTotal is None:
-                continue
-            play_url = []
-            for k in range(1, episodeTotal + 1):
-                play_url.append(f"第{k}集${k}@{playerid}@{ids[0]}@virtual")
-            play_urls.append('#'.join(play_url))
-            if j['moviePlayerName'] not in show:
-                show.append(j['moviePlayerName'])
-
-        # 获取简介（此接口可能无需加密，保持原样）
-        payload_desc = {
-            "id": ids[0],
-            "typeId": type_id
-        }
-        response_desc = self.post(f'{self.host}/api/v1/app/play/movieDesc', data=json.dumps(payload_desc), headers=self.headers).json()
-        data2 = response_desc['data']
-
-        video = {
-            'vod_id': data2['id'],
-            'vod_name': data2['name'],
-            'vod_pic': data2['cover'],
-            'vod_content': data2['introduce'],
-            'vod_year': data2['year'],
-            'vod_area': data2['area'],
-            'vod_remarks': '',
-            'vod_score': data2['score'],
-            'type_name': data2['classify'],
-            'vod_director': data2['director'],
-          	'vod_actor': data2['star'],
-            'vod_play_from': '$$$'.join(show),
-            'vod_play_url': '$$$'.join(play_urls)
-        }
-        return {'list': [video]}
-
-    # ---------- 播放页（已集成解密） ----------
-    def playerContent(self, flag, id, vipflags):
-        param, playerid, param2, param3 = id.split('@')
-        if param3 == 'virtual':
-            payload = {
-                "episodeIndex": str(int(param) - 1),
-                "id": int(param2),
-                "playerId": playerid,
-                "source": 0,
-                "typeId": "M15",
-                "userId": self.userid,
-                "episodeId": ""
-            }
-        else:
-            payload = {
-                "episodeId": param2,
-                "id": int(param),
-                "playerId": playerid,
-                "source": 0,
-                "typeId": "M15",
-                "userId": self.userid,
-                "episodeIndex": ""
-            }
-        body_json = json.dumps(payload, separators=(',', ':'))
-        print(body_json)
-        params_str = self.build_params_string(
-            episode_id=payload.get("episodeId", ""),
-            episode_index=payload.get("episodeIndex", ""),
-            vid=str(payload["id"]),
-            player_id=payload["playerId"],
-            type_id=payload["typeId"],
-            user_id=str(payload["userId"])
-        )
-        print(params_str)
-        headers, encrypted_payload = self.build_encrypted_headers(body_json, params_str)
-        print(headers)
-        print(encrypted_payload)
-        # 获取播放信息（加密响应）
-        resp_raw = self.post(f'{self.host}/api/v1/app/play/movieDetails', data=json.dumps(encrypted_payload), headers=headers).json()
-        encrypted_data = resp_raw.get('data')
-        if not encrypted_data:
-            raise Exception("响应中 data 为空")
-        decrypted_json_str = self.rsa_decrypt(encrypted_data)
-        data = json.loads(decrypted_json_str)
-        print(data)
-        parse_url = data['url']
-        playerid = data['playerId']
-
-        # 调用分析接口（注：analysisMovieUrl 的响应可能也是加密的，但原脚本直接取 data，这里暂不做额外解密）
-        analysis_body = {
-            "playerUrl": parse_url,
-            "playerId": playerid
-        }
-        analysis_json = json.dumps(analysis_body, separators=(',', ':'))
-        # analysisMovieUrl 接口的参数拼接？理论上也需要签名，但原脚本是 GET 方式，为了兼容，我们沿用原脚本的 GET 方式
-        # 原脚本使用 fetch GET 带参数，并未加密。这里也采用 GET 方式，不使用加密 headers
-        resp_analysis = self.fetch(f"{self.host}/api/v1/app/play/analysisMovieUrl?playerUrl={quote(parse_url,safe='')}&playerId={playerid}", headers=self.headers).json()
-        url = resp_analysis.get('data')
-
-        return {'jx': '0', 'parse': '0', 'url': url, 'header': {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1'}}
+    def init(self, extend=""):
+        did = self.getdid()
+        self.headers.update({'deviceId': did})
+        token = self.gettk()
+        self.headers.update({'token': token})
 
     def getName(self):
         pass
@@ -343,5 +33,298 @@ class Spider(Spider):
     def destroy(self):
         pass
 
+    # 1. 淇敼涓轰富鏈哄煙鍚�
+    host = 'http://qkys.qukanwh.com'
+
+    # 2. 鍚屾鍘熻剼鏈殑閰嶇疆璇锋眰澶�
+    headers = {
+        'HOST': 'qkys.qukanwh.com',
+        'User-Agent': 'okhttp/4.12.0',
+        'client': 'app',
+        'deviceType': 'Android',
+        'Referer': ''
+    }
+
+    # 3. 瀵煎叆鍘熻剼鏈腑鐨� RSA 瀵嗛挜瀵逛笌閰嶇疆
+    publicKey_str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCoYt0BP77U+DM08BiI/QbSRIfxijXo85BTPqIM1Ow8BNwhLETzRIZ+dEwdWDbydG/PspgBAfRpGaYVdJYtvaC2JnoO8+Ik6qMWojfEJxSFLa0Pb0A892tun4gsxoEMjcreZ+YGyaBxAfqX0BSMfdrOgIYaZQjYrw9TRLlUT31QoQIDAQAB\n-----END PUBLIC KEY-----"
+    privateKey_str = "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCquQQ5r6+yJI8CDFkXRp8vUsdD45ov8EP12ooLs56ca2DQXaSNGS9910bAPVA9chkp0mKIvKqjAsHz5Tl9EeNPblarGEeJUIxpxZtiSqNTpvtiD/TjhpzuHYic7RAfQ/h7p/ypE8ymU42pYjsB5t26Mv6XgkLV+jzrSf73HlCuS0iMyLmt6zz3Mw9izM13EpB8iFLtfbbYymycKTx4RAmPQLwhNGex/AlUIYxXP4R2yyaa4W6mEtc6aME2QuzJFxPgP3HJ9NBx/LWVn4skxWjZ7zg+VRQRHnjyVaSLu3Z5gN5ITWCyE32qaHJa6WBahZj5jWhRyAG1bQ+xKJa8lBL5AgMBAAECggEAUwv9SjJ0PSwbhNuM2w23kcWquROWhYtTA91zGY4esehqB/IFgb2mpIh8Gje5OKqwIu/8jpd4SiOlRYdUF8sD0DfUYRZGdj2AkFNX6tBz8tVfo6wvbB6naA1lzzBij1L5JO3qsjS3cJFkb+kg2yP66AC2Z+0tpfk8eRhdtshAZwfcd1DEGt1uAvYL1eaUK9HRvpt9lPeGcHERDl2hBd4uyaF0K1O+zF9y59nYbTySWPxRZq3sFEE85xRMlstD7YZi7W2gKvMFRD4/FKmrZ3m7aKJRITtyKOyyPcYmepNv3Qv7kk59Pg38n2WWQ0Ra/bCH3E48YNCnQvZMpitkTfJhoQKBgQDbnROOYTP8OTJ6f/qhoGjxeO3x1VOaOp8l0x7b0SCfoqNGS0Cyiqj72BmJtPMPqSTjn6MmNzqbg1KOdhXyzNozs+i5ccW1M56j96mr5I/Z0FpE3oyIHNfDDBlf9M8YQqEF9oYxniYYft9oapO7cRQkHER6qpvnHTavwlv4m78CXwKBgQDHAjs2YlpKDdI1lcbZJCc7TwtH+Pd2bUki8YXafWNcPhITQHbOZjr310eK1QJC6GJncjkOqbX7yv3ivvTO35FZTQhuA1xEG1P00FG8bE0tHYPIwQHi9y0eA5cieMdo8E6XYria1mw/3fqSQEsfZyJlR32JQIoGAipM8iO1X2nZpwKBgDkMFIhnt5lNQk+P7wsNIDWZtDWdtJnboHuy29E+Abt2A/O+mI/IdRz2hau/1WO8DFkUnszOi+rZshhPlGP90rCbi1igtTrcrdjp/KkqNjPea5R4OwkgdOu1uOG0NheXNzzVTQaWjk7Opjn5dWa7eP/oV+GFb/oZHJuLYVizHGsBAoGADA7rjZEKDYCm4w5PPSr+oY5ZjaPdQrS+gLqHtMRyN82fBMGcMUdqfUfzEstzVqCEDeaS5HuOBlK3bXzKkppjUTjksN3NQmcxgBz7RuJ9DqXCLXDcb2cwuafYCYOt+YLOEEgwDVm+t2P44dG5e46hO+fICH/7nP+WlpD5buz4GfMCgYB57r3g/6hi9WUDnfc7ZAzWMqR0EhJVYKYy+KFEtdIPzhkkIHq5RASe88E9kzoGoZFdb3tIjvGZWcHerirrqWkMsuQtP/Qi0zjieid5tAPj+r4kbiCVTw0E0jnmPBzGInQi7lpeTTKnG1fbyS5lBS+WmHfIuzpECgCkxhaT+LJJkg==\n-----END PRIVATE KEY-----"
+
+    # RSA 鍏挜鍔犲瘑瀹炵幇
+    def rsa_encrypt(self, text):
+        try:
+            key = RSA.import_key(self.publicKey_str)
+            cipher = PKCS1_v1_5.new(key)
+            cipher_text = cipher.encrypt(text.encode('utf-8'))
+            return b64encode(cipher_text).decode('utf-8')
+        except Exception as e:
+            print(f"RSA鍔犲瘑澶辫触: {e}")
+            return ""
+
+    # RSA 绉侀挜瑙ｅ瘑瀹炵幇
+    def rsa_decrypt(self, text):
+        try:
+            key = RSA.import_key(self.privateKey_str)
+            cipher = PKCS1_v1_5.new(key)
+            raw_bytes = b64decode(text.encode('utf-8'))
+            
+            decrypted = b""
+            offset = 0
+            while offset < len(raw_bytes):
+                chunk = raw_bytes[offset:offset + 256]
+                decrypted += cipher.decrypt(chunk, None)
+                offset += 256
+            return decrypted.decode('utf-8')
+        except Exception as e:
+            print(f"RSA瑙ｅ瘑澶辫触: {e}")
+            return ""
+
+    def homeContent(self, filter):
+        data = self.post(f"{self.host}/api/v1/app/screen/screenType", headers=self.headers).json()
+        result = {}
+        cate = {
+            "绫诲瀷": "type",
+            "鍦板尯": "area",
+            "骞翠唤": "year"
+        }
+        sort = {
+            'key': 'sort',
+            'name': '鎺掑簭',
+            'value': [{'n': '鏈€鏂�', 'v': 'NEWEST'}, {'n': '鐑棬', 'v': 'HOT'}, {'n': '鏀惰棌', 'v': 'COLLECT'}]
+        }
+        classes = []
+        filters = {}
+        for k in data.get('data', []):
+            classes.append({
+                'type_name': k['name'],
+                'type_id': str(k['id'])
+            })
+            filters[str(k['id'])] = []
+            for v in k.get('children', []):
+                if v['name'] in cate:
+                    filters[str(k['id'])].append({
+                        'name': v['name'],
+                        'key': cate[v['name']],
+                        'value': [{'n': i['name'], 'v': i['name']} for i in v.get('children', [])]
+                    })
+            filters[str(k['id'])].append(sort)
+        result['class'] = classes
+        result['filters'] = filters
+        return result
+
+    def homeVideoContent(self):
+        jdata = {
+            "condition": {
+                "sreecnTypeEnum": "NEWEST"
+            },
+            "pageNum": 1,
+            "pageSize": 40
+        }
+        data = self.post(f"{self.host}/api/v1/app/screen/screenMovie", headers=self.headers, json=jdata).json()
+        return {'list': self.getlist(data.get('data', {}).get('records', []))}
+
+    def categoryContent(self, tid, pg, filter, extend):
+        # 淇濇寔鏈€绾补鐨勬潯浠跺瓧娈碉紝绉婚櫎浠讳綍绌哄瓧绗︿覆鍗犱綅
+        condition = {
+            'sreecnTypeEnum': 'NEWEST',
+            'typeId': int(tid) if str(tid).isdigit() else tid
+        }
+        
+        if extend:
+            if 'sort' in extend:
+                condition['sreecnTypeEnum'] = extend.pop('sort')
+            condition.update(extend)
+            
+        jdata = {
+            'condition': condition,
+            'pageNum': int(pg),
+            'pageSize': 40,
+        }
+        
+        try:
+            data = self.post(f"{self.host}/api/v1/app/screen/screenMovie", headers=self.headers, json=jdata).json()
+            result = {}
+            if data and data.get('data') and 'records' in data['data']:
+                result['list'] = self.getlist(data['data']['records'])
+            else:
+                result['list'] = []
+            result['page'] = pg
+            result['pagecount'] = 9999
+            result['limit'] = 40
+            result['total'] = 999999
+            return result
+        except Exception as e:
+            print(f"鍒嗙被鑾峰彇閿欒: {e}")
+            return {'list': [], 'page': pg}
+
+    def detailContent(self, ids):
+        ids = ids[0].split('@@')
+        jdata = {"id": int(ids[0]), "typeId": ids[-1]}
+        v = self.post(f"{self.host}/api/v1/app/play/movieDesc", headers=self.headers, json=jdata).json()
+        v = v.get('data', {})
+        vod = {
+            'type_name': v.get('typeId', ''),
+            'vod_year': v.get('year', ''),
+            'vod_area': v.get('area', ''),
+            'vod_actor': v.get('star', ''),
+            'vod_director': v.get('director', ''),
+            'vod_content': v.get('introduce', ''),
+            'vod_play_from': '',
+            'vod_play_url': ''
+        }
+
+        play_params = {
+            "id": int(ids[0]),
+            "source": 0,
+            "typeId": ids[-1]
+        }
+        encrypt_payload = {"key": self.rsa_encrypt(json.dumps(play_params))}
+        
+        c_res = self.post(f"{self.host}/api/v1/app/play/movieDetails", headers=self.headers, json=encrypt_payload).json()
+        decrypted_play_str = self.rsa_decrypt(c_res.get('data', ''))
+        if not decrypted_play_str:
+            return {'list': [vod]}
+            
+        decrypted_play_data = json.loads(decrypted_play_str)
+        l = decrypted_play_data.get('moviePlayerList', [])
+        if not l:
+            return {'list': [vod]}
+            
+        n = {str(i['id']): i['moviePlayerName'] for i in l}
+        
+        m = play_params.copy()
+        m.update({'playerId': l[0]['id']})
+        
+        first_source_payload = {"key": self.rsa_encrypt(json.dumps(m))}
+        first_res = self.post(f"{self.host}/api/v1/app/play/movieDetails", headers=self.headers, json=first_source_payload).json()
+        
+        decrypted_first_str = self.rsa_decrypt(first_res.get('data', ''))
+        if decrypted_first_str:
+            decrypted_first_episode = json.loads(decrypted_first_str)
+            pd = self.getv(m, decrypted_first_episode.get('episodeList', []))
+        else:
+            pd = {}
+        
+        if len(l) > 1:
+            with ThreadPoolExecutor(max_workers=len(l)-1) as executor:
+                future_to_player = {executor.submit(self.getd, play_params, player): player for player in l[1:]}
+                for future in future_to_player:
+                    try:
+                        o, p = future.result()
+                        if p:
+                            pd.update(self.getv(o, p))
+                    except Exception as e:
+                        print(f"澶氱嚎璺姹傚け璐�: {e}")
+        w, e = [], []
+        for i, x in pd.items():
+            if x:
+                w.append(n.get(i, '鏈煡绾胯矾'))
+                e.append(x)
+        vod['vod_play_from'] = '$$$'.join(w)
+        vod['vod_play_url'] = '$$$'.join(e)
+        return {'list': [vod]}
+
+    def searchContent(self, key, quick, pg="1"):
+        jdata = {
+            "condition": {
+                "value": str(key)
+            },
+            "pageNum": int(pg),
+            "pageSize": 40
+        }
+        try:
+            data = self.post(f"{self.host}/api/v1/app/search/searchMovie", headers=self.headers, json=jdata).json()
+            return {'list': self.getlist(data.get('data', {}).get('records', [])), 'page': pg}
+        except Exception as e:
+            print(f"鎼滅储璇锋眰澶辫触: {e}")
+            return {'list': [], 'page': pg}
+
+    def playerContent(self, flag, id, vipFlags):
+        raw_id_str = self.d64(id)
+        if not raw_id_str:
+            return {'parse': 0, 'url': ''}
+        jdata = json.loads(raw_id_str)
+        encrypt_payload = {"key": self.rsa_encrypt(json.dumps(jdata))}
+        data = self.post(f"{self.host}/api/v1/app/play/movieDetails", headers=self.headers, json=encrypt_payload).json()
+        
+        try:
+            decrypted_url_data = json.loads(self.rsa_decrypt(data.get('data', '')))
+            playerUrl = decrypted_url_data.get('url', '')
+            if not playerUrl:
+                return {'parse': 0, 'url': ''}
+            
+            params = {'playerUrl': playerUrl, 'playerId': jdata['playerId']}
+            pd = self.fetch(f"{self.host}/api/v1/app/play/analysisMovieUrl", headers=self.headers, params=params).json()
+            url, p = pd.get('data', ''), 0
+        except Exception as e:
+            print(f"瑙ｆ瀽娴佸獟浣撶洿閾惧け璐�: {e}")
+            url, p = "", 0
+        return {'parse': p, 'url': url, 'header': {'User-Agent': 'okhttp/4.12.0'}, 'danmaku': 'http://127.0.0.1:9978/proxy?do=diydanmu'}
+
     def localProxy(self, param):
         pass
+
+    def liveContent(self, url):
+        pass
+
+    def gettk(self):
+        self.headers.update({'deviceId': self.getdid()})
+        try:
+            data = self.fetch(f"{self.host}/api/v1/app/user/visitorInfo", headers=self.headers).json()
+            return data.get('data', {}).get('token', '')
+        except:
+            return ""
+
+    def getdid(self):
+        did = self.getCache('ldid')
+        if not did:
+            hex_chars = '0123456789abcdef'
+            did = ''.join(random.choice(hex_chars) for _ in range(16))
+            self.setCache('ldid', did)
+        return did
+
+    def getd(self, jdata, player):
+        x = jdata.copy()
+        x.update({'playerId': player['id']})
+        encrypt_payload = {"key": self.rsa_encrypt(json.dumps(x))}
+        response = self.post(f"{self.host}/api/v1/app/play/movieDetails", headers=self.headers, json=encrypt_payload).json()
+        decrypted_str = self.rsa_decrypt(response.get('data', ''))
+        if decrypted_str:
+            decrypted_episode = json.loads(decrypted_str)
+            return x, decrypted_episode.get('episodeList', [])
+        return x, []
+
+    def getv(self, d, c):
+        f = {str(d['playerId']): ''}
+        g = []
+        for i in c:
+            j = d.copy()
+            j.update({'episodeId': i['id']})
+            g.append(f"{i['episode']}${self.e64(json.dumps(j))}")
+        f[str(d['playerId'])] = '#'.join(g)
+        return f
+
+    def getlist(self, data):
+        videos = []
+        for i in data:
+            if not i.get('id'):
+                continue
+            videos.append({
+                'vod_id': f"{i['id']}@@{i.get('typeId', '')}",
+                'vod_name': i.get('name', ''),
+                'vod_pic': i.get('cover', ''),
+                'vod_year': i.get('year', ''),
+                'vod_remarks': i.get('totalEpisode', '')
+            })
+        return videos
+
+    def e64(self, text):
+        try:
+            return b64encode(text.encode('utf-8')).decode('utf-8')
+        except:
+            return ""
+
+    def d64(self, encoded_text):
+        try:
+            return b64decode(encoded_text.encode('utf-8')).decode('utf-8')
+        except:
+            return ""
