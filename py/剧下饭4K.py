@@ -14,15 +14,17 @@ except Exception:
     _BaseSpider = object
 
 BASE_URLS = [
+    "http://194.147.100.71",          # DoH 查到的 manian.juxiafan.com 真实 A 记录(绕过本地 DNS 污染)
     "http://manian.juxiafan.com",
+    "http://194.147.100.155:7744",
     "http://195.225.24.128:6213",
     "http://jugaoqing.com",
     "http://jumianfei.com",
     "http://juyongjiu.com",
-    "http://kuailezhuiju2.com",
     "http://zhuiju666.com",
-    "http://194.147.100.155:7744",
+    # kuailezhuiju2.com 已 DNS 失效, 移除
 ]
+_TIMEOUT = 4                           # 单域名 4s, 避免 8 域名累计 96s 触发播放器超时
 AES_KEY = b"kZ6fT8oF6oM8eX6lF7eH2rJ3pW7gW0kC"
 UA = "okhttp/4.12.0"
 
@@ -135,8 +137,8 @@ def _aes_encrypt(plaintext, key=AES_KEY):
 
 # ======================= HTTP / 签名 =======================
 
-def _http(method, url, body=None, content_type=None, timeout=12):
-    headers = {"User-Agent": UA}
+def _http(method, url, body=None, content_type=None, timeout=_TIMEOUT):
+    headers = {"User-Agent": UA, "Accept": "*/*"}
     data = None
     if body is not None:
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -155,6 +157,18 @@ def _fix_host(host):
         host = BASE_URLS[0]
     return str(host).rstrip("/")
 
+def _valid_resp(txt):
+    """仅当响应是业务成功(含 data)时视为命中, 避免 code=401/500 提前停轮换"""
+    try:
+        j = json.loads(txt)
+        if not isinstance(j, dict):
+            return False
+        if "data" in j and j.get("data") not in (None, "", [], {}):
+            return True
+        return str(j.get("code")) in ("200", "0", "1")
+    except Exception:
+        return False
+
 def _post(host, path, body=None, content_type=None):
     urls = []
     h = _fix_host(host)
@@ -166,14 +180,15 @@ def _post(host, path, body=None, content_type=None):
     last = "{}"
     for u in urls:
         try:
-            last = _http("POST", u + path, body, content_type)
-            if '"code"' in last:
-                return last
+            resp = _http("POST", u + path, body, content_type)
+            if _valid_resp(resp):
+                return resp
+            last = resp          # 业务错误: 记录但继续轮换下一个域名
         except Exception:
             continue
     return last
 
-def _get(url, timeout=12):
+def _get(url, timeout=_TIMEOUT):
     try:
         return _http("GET", url, timeout=timeout)
     except Exception:
@@ -209,10 +224,7 @@ def _home(host):
         data = []
     cls = [{"type_id": str(c.get("id")), "type_name": c.get("name") or ""}
            for c in data if c.get("id") and c.get("name")]
-    # 按 type_id 升序: 电视剧(22016) 电影(22017) 动漫(22018) 综艺(22019)
-    # 短剧(22020) 少儿(22021) 纪录片(22022) AI漫剧(22024), 与 App 首页顺序一致
     cls.sort(key=lambda x: int(x["type_id"]) if str(x["type_id"]).isdigit() else 10 ** 9)
-    # 服务端不下发隐藏直播分类(22023), 手动追加到分类栏末尾
     if str(LIVE_TYPE_ID) not in [str(c.get("type_id")) for c in cls]:
         cls.append({"type_id": str(LIVE_TYPE_ID), "type_name": "直播"})
     return {"class": cls, "filters": {}}
@@ -232,7 +244,6 @@ def _build_list(resp, page=1, id_desc=False):
             "vod_pic": v.get("videoPic") or "",
             "vod_remarks": v.get("remarks") or "",
         })
-    # 本地按 id 降序: 搜索时 id 大=收录晚=越新, 最新的排在头部
     if id_desc and lst:
         try:
             lst.sort(key=lambda v: int(v.get("vod_id") or 0), reverse=True)
@@ -266,7 +277,6 @@ def _category(host, tid, pg):
         type_id = int(tid)
     except Exception:
         type_id = 0
-    # ---- 直播分类 22023: 服务端不下发, 走 liveVideo 接口返回直播分组 ----
     if type_id == LIVE_TYPE_ID:
         lst = []
         try:
@@ -284,12 +294,8 @@ def _category(host, tid, pg):
         except Exception:
             pass
         return {"page": 1, "pagecount": 1, "limit": len(lst), "total": len(lst), "list": lst}
-    # 默认走 /video/index(与前面版本一致, 保留服务端原始顺序)。
-    # 注意: 服务端忽略 page 参数, 必须用 pageNum 才能真正翻页(否则滑到底内容不变/跳动)。
     resp = _post_json(host, "/api/v1/video/index", {"pageNum": page, "typeId": type_id})
     res = _build_list(resp, page, False)
-    # 服务端把部分分类(如电视剧22016)降级为只返回2条(limit=2),
-    # 此时自动改用 /video/search 空关键词+typeId 兜底, 拿完整列表(40条/页, 最新在前)。
     if len(res.get("list") or []) < 10:
         resp2 = _post_json(host, "/api/v1/video/search", {"keyword": "", "typeId": type_id, "pageNum": page})
         res = _build_list(resp2, page, True)
@@ -299,8 +305,6 @@ def _search(host, key, pg="1"):
     key = (key or "").strip().strip('"').strip("'")
     if not key:
         return {"page": 1, "pagecount": 0, "limit": 20, "total": 0, "list": []}
-    # 兼容播放器传入 URL 编码关键词 (如 %E6%96%97%E7%BD%97...)
-    # 服务端 % 会当作通配符, 编码形态会搜出大量无关结果, 必须先解码回原文
     if "%" in key:
         try:
             dec = unquote(key)
@@ -308,7 +312,6 @@ def _search(host, key, pg="1"):
                 key = dec.strip()
         except Exception:
             pass
-    # 兼容 \uXXXX 转义形态的关键词 (如备份 \u6597\u7f57...)
     if key and "\\u" in key and all(ord(ch) < 128 for ch in key):
         try:
             dec = key.encode("ascii").decode("unicode_escape")
@@ -326,7 +329,6 @@ def _search(host, key, pg="1"):
     return _build_list(resp, page, True)
 
 def _reco(host):
-    """首页推荐: 电视剧分类第一页, 失败返回空"""
     try:
         c = _category(host, "22016", "1")
         return (c or {}).get("list") or []
@@ -352,7 +354,7 @@ def _detail(host, vid):
         if not eps:
             continue
         name = src.get("sourceName") or "剧下饭"
-        if name in seen:          # 同名线路加序号区分
+        if name in seen:
             seen[name] += 1
             name = name + str(seen[name])
         else:
@@ -366,8 +368,8 @@ def _detail(host, vid):
         from_urllists.append("#".join(segs))
     if not from_urllists:
         return {"list": []}
-    play_from = "$$$".join(from_names)     # 多线路: 名字用 $$$ 分隔
-    play_url = "$$$".join(from_urllists)   # 线路内集数用 # 分隔
+    play_from = "$$$".join(from_names)
+    play_url = "$$$".join(from_urllists)
     return {"list": [{
         "vod_id": str(data.get("id") or vid),
         "vod_name": data.get("name") or "",
@@ -383,9 +385,6 @@ def _detail(host, vid):
     }]}
 
 def _analysis_url(host, source_code, pc):
-    """调用服务端 /api/v1/player/analysisUrl 把加密 playerCode 解析成真实播放地址。
-    直播(sourceCode=zhibo/difang/huya)与点播加密码(co_xxx)均由此返回秒播地址。
-    返回解析成功后的 URL 字符串, 失败返回空串。"""
     if not source_code or not pc:
         return ""
     try:
@@ -406,16 +405,18 @@ def _play(host, flag, pid):
     data = _fetch_detail(host, vid)
     sources = data.get("playerSource") or []
     flag_s = str(flag or "").strip()
-    # 优先用户当前选中的线路, 其余线路作为备选
     ordered = [src for src in sources if str(src.get("sourceName") or "").strip() == flag_s]
     for src in sources:
         if src not in ordered:
             ordered.append(src)
+    fallback = ""
     for src in ordered:
         eps = src.get("episodes") or []
         if not eps or ep > len(eps):
             continue
         pc = (eps[ep - 1] or {}).get("playerCode") or ""
+        if pc and not fallback:
+            fallback = pc
         parse_url = src.get("parseUrl") or ""
         source_code = src.get("sourceCode") or ""
         if parse_url and pc:
@@ -426,7 +427,6 @@ def _play(host, flag, pid):
                 u = ""
             if u:
                 return {"parse": 0, "url": u, "header": {"User-Agent": UA}}
-        # 直播/加密码: 优先走服务端 analysisUrl 秒播解析 (zb-xxx / 数字房间号 / co_xxx)
         if pc and not str(pc).startswith("http"):
             u = _analysis_url(host, source_code, pc)
             if u:
@@ -434,18 +434,14 @@ def _play(host, flag, pid):
                 if source_code == "huya":
                     headers["Referer"] = "https://www.huya.com/"
                 return {"parse": 0, "url": u, "header": headers}
-            # 解析失败: 仍把 code 原样返回, 交由播放器自行尝试
-            return {"parse": 0, "url": pc, "header": {"User-Agent": UA}}
+            continue          # 本线路解析失败: 继续尝试下一条线路, 而非直接返回废码
         elif pc:
             return {"parse": 0, "url": pc, "header": {"User-Agent": UA}}
-    return {"parse": 0, "url": "", "header": {"User-Agent": UA}}
+    return {"parse": 0, "url": fallback, "header": {"User-Agent": UA}}
 
 # ======================= 类式接口 (class Spider) =======================
 
 class Spider(_BaseSpider):
-    """webhomeTV 类式规范: 各方法返回 dict, searchContent 三参数。
-    与咕噜咕噜可搜索版(样板) 结构一致。"""
-
     def __init__(self, *args, **kwargs):
         self._host = BASE_URLS[0]
         if kwargs.get("host"):
@@ -460,18 +456,18 @@ class Spider(_BaseSpider):
                 self._host = _fix_host(s)
             elif s.startswith("base="):
                 self._host = _fix_host(s[5:])
+            elif "." in s or ":" in s:      # 兼容直接填 IP / 域名
+                self._host = _fix_host("http://" + s)
 
     def getName(self):
         return "剧下饭4K影视"
 
     def homeContent(self, filter=False):
         result = _home(self._host)
-        # 去掉推荐: 只返回纯分类列表, 各分类(含电视剧)均以分类页展示
         result["list"] = []
         return result
 
     def homeVideoContent(self):
-        # 去掉推荐: 分类页保持纯分类列表, 不再渲染"精选/推荐"卡
         return {"list": []}
 
     def categoryContent(self, tid, pg="1", filter=None, extend=None):
@@ -482,13 +478,10 @@ class Spider(_BaseSpider):
             return {"list": []}
         return _detail(self._host, ids[0])
 
-    # ---------- 搜索 (关键: 三参数签名, 兼容 webhomeTV) ----
     def searchContent(self, key, quick, pg="1"):
-        """webhomeTV 搜索入口 - key 关键词, quick 快速标记, pg 页码"""
         return self.searchContentPage(key, quick, pg)
 
     def searchContentPage(self, key, quick, pg="1"):
-        """分页搜索 - 支持真正翻页、异常兜底"""
         try:
             return _search(self._host, key, pg)
         except Exception:
@@ -509,7 +502,6 @@ class Spider(_BaseSpider):
     def liveContent(self, url):
         return {"list": []}
 
-
 # ======================= 函数式接口 (模块级函数) =======================
 
 _HOST = BASE_URLS[0]
@@ -522,6 +514,8 @@ def init(extend=None):
             _HOST = _fix_host(s)
         elif s.startswith("base="):
             _HOST = _fix_host(s[5:])
+        elif "." in s or ":" in s:
+            _HOST = _fix_host("http://" + s)
 
 def homeContent(filter=False):
     try:
@@ -553,7 +547,6 @@ def manualVideoCheck():
 
 def isVideoFormat(url):
     return False
-
 
 # ======================= 本地自测 =======================
 
