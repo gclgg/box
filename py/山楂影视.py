@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 # by @嗷呜
+"""闪爪影视 / 山楂影视（原趣看影视 qkys.qukanwh.com 已停用）。
+
+2026-12 服务端迁移至新地址并废弃 RSA 加密，全部改为明文 JSON。
+init 会优先从官方 domainPath.json 读取当前域名，失败则回退内置 IP。
+"""
+import base64
 import json
 import random
 import sys
-from base64 import b64encode, b64decode
-from concurrent.futures import ThreadPoolExecutor
-
-# 引入 RSA 加解密所需模块
-from Crypto.PublicKey import RSA
-from Crypto.Cipher import PKCS1_v1_5
 
 sys.path.append('..')
 from base.spider import Spider
@@ -17,315 +17,226 @@ from base.spider import Spider
 class Spider(Spider):
 
     def init(self, extend=""):
-        self._init_rsa_keys()
-        did = self.getdid()
-        self.headers.update({'deviceId': did})
-        token = self.gettk()
-        self.headers.update({'token': token})
+        self.extend = extend or ""
+        self.headers = {
+            'User-Agent': 'okhttp/4.12.0',
+            'client': 'app',
+            'deviceType': 'Android',
+            'Content-Type': 'application/json;charset=UTF-8',
+            'deviceId': self.getdid(),
+            'token': ''
+        }
+        self.host = self._resolve_host(self.extend)
+        self._init_visitor()
 
     def getName(self):
-        return '快看影视'
+        return '山楂影视'
 
     def isVideoFormat(self, url):
-        pass
+        import re
+        return bool(re.search(r'\.(m3u8|mp4|flv|ts)(?:\?|$)', str(url or ''), re.I))
 
     def manualVideoCheck(self):
-        pass
+        return False
 
     def destroy(self):
         pass
 
-    # 1. 修改为主机地址
-    host = 'http://qkys.qukanwh.com'
+    # 官方动态域名配置；失败时回退到当前可用 IP
+    domain_url = 'http://osstexll.oss-rg-china-mainland.aliyuncs.com/domainPath.json'
+    fallback_host = 'http://82.156.118.137:88'
 
-    # 2. 同步原脚本的配置请求头
-    headers = {
-        'HOST': 'qkys.qukanwh.com',
-        'User-Agent': 'okhttp/4.12.0',
-        'client': 'app',
-        'deviceType': 'Android',
-        'Referer': ''
-    }
-
-    # 3. 导入原脚本中的 RSA 密钥对与配置
-    # 注意：原公钥(1024位)与原私钥(2048位)不是同一对，见下方 _init_rsa_keys 说明
-    publicKey_str = "-----BEGIN PUBLIC KEY-----\nMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCoYt0BP77U+DM08BiI/QbSRIfxijXo85BTPqIM1Ow8BNwhLETzRIZ+dEwdWDbydG/PspgBAfRpGaYVdJYtvaC2JnoO8+Ik6qMWojfEJxSFLa0Pb0A892tun4gsxoEMjcreZ+YGyaBxAfqX0BSMfdrOgIYaZQjYrw9TRLlUT31QoQIDAQAB\n-----END PUBLIC KEY-----"
-    privateKey_str = "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCquQQ5r6+yJI8CDFkXRp8vUsdD45ov8EP12ooLs56ca2DQXaSNGS9910bAPVA9chkp0mKIvKqjAsHz5Tl9EeNPblarGEeJUIxpxZtiSqNTpvtiD/TjhpzuHYic7RAfQ/h7p/ypE8ymU42pYjsB5t26Mv6XgkLV+jzrSf73HlCuS0iMyLmt6zz3Mw9izM13EpB8iFLtfbbYymycKTx4RAmPQLwhNGex/AlUIYxXP4R2yyaa4W6mEtc6aME2QuzJFxPgP3HJ9NBx/LWVn4skxWjZ7zg+VRQRHnjyVaSLu3Z5gN5ITWCyE32qaHJa6WBahZj5jWhRyAG1bQ+xKJa8lBL5AgMBAAECggEAUwv9SjJ0PSwbhNuM2w23kcWquROWhYtTA91zGY4esehqB/IFgb2mpIh8Gje5OKqwIu/8jpd4SiOlRYdUF8sD0DfUYRZGdj2AkFNX6tBz8tVfo6wvbB6naA1lzzBij1L5JO3qsjS3cJFkb+kg2yP66AC2Z+0tpfk8eRhdtshAZwfcd1DEGt1uAvYL1eaUK9HRvpt9lPeGcHERDl2hBd4uyaF0K1O+zF9y59nYbTySWPxRZq3sFEE85xRMlstD7YZi7W2gKvMFRD4/FKmrZ3m7aKJRITtyKOyyPcYmepNv3Qv7kk59Pg38n2WWQ0Ra/bCH3E48YNCnQvZMpitkTfJhoQKBgQDbnROOYTP8OTJ6f/qhoGjxeO3x1VOaOp8l0x7b0SCfoqNGS0Cyiqj72BmJtPMPqSTjn6MmNzqbg1KOdhXyzNozs+i5ccW1M56j96mr5I/Z0FpE3oyIHNfDDBlf9M8YQqEF9oYxniYYft9oapO7cRQkHER6qpvnHTavwlv4m78CXwKBgQDHAjs2YlpKDdI1lcbZJCc7TwtH+Pd2bUki8YXafWNcPhITQHbOZjr310eK1QJC6GJncjkOqbX7yv3ivvTO35FZTQhuA1xEG1P00FG8bE0tHYPIwQHi9y0eA5cieMdo8E6XYria1mw/3fqSQEsfZyJlR32JQIoGAipM8iO1X2nZpwKBgDkMFIhnt5lNQk+P7wsNIDWZtDWdtJnboHuy29E+Abt2A/O+mI/IdRz2hau/1WO8DFkUnszOi+rZshhPlGP90rCbi1igtTrcrdjp/KkqNjPea5R4OwkgdOu1uOG0NheXNzzVTQaWjk7Opjn5dWa7eP/oV+GFb/oZHJuLYVizHGsBAoGADA7rjZEKDYCm4w5PPSr+oY5ZjaPdQrS+gLqHtMRyN82fBMGcMUdqfUfzEstzVqCEDeaS5HuOBlK3bXzKkppjUTjksN3NQmcxgBz7RuJ9DqXCLXDcb2cwuafYCYOt+YLOEEgwDVm+t2P44dG5e46hO+fICH/7nP+WlpD5buz4GfMCgYB57r3g/6hi9WUDnfc7ZAzWMqR0EhJVYKYy+KFEtdIPzhkkIHq5RASe88E9kzoGoZFdb3tIjvGZWcHerirrqWkMsuQtP/Qi0zjieid5tAPj+r4kbiCVTw0E0jnmPBzGInQi7lpeTTKnG1fbyS5lBS+WmHfIuzpECgCkxhaT+LJJkg==\n-----END PRIVATE KEY-----"
-
-    def _init_rsa_keys(self):
-        """初始化并校验密钥对。
-
-        原脚本的 publicKey_str 为 1024 位、privateKey_str 为 2048 位，
-        两者模数不同，无法互相加解密，导致 movieDetails 始终解不出数据。
-        这里从私钥推导出与之配对的公钥作为首选加密公钥，
-        同时保留原 1024 位公钥作为备用，兼容服务端两种密钥配置。
-        """
-        self._dec_key = RSA.import_key(self.privateKey_str)
-        self._paired_pub_key = RSA.import_key(self._dec_key.publickey().export_key())
-        self._legacy_pub_key = RSA.import_key(self.publicKey_str)
-        self._enc_keys = [self._paired_pub_key]
-        if self._paired_pub_key.n != self._legacy_pub_key.n:
-            self._enc_keys.append(self._legacy_pub_key)
-            print("[spider] 警告：原公钥(1024位)与私钥(2048位)不匹配，已改用私钥配对的公钥；"
-                  "若服务端实际使用1024位密钥，请把 privateKey_str 换成与之配对的私钥。")
-        self._active_key = self._enc_keys[0]
-
-    # RSA 公钥加密实现（自动按密钥长度分块，兼容长明文）
-    def rsa_encrypt(self, text, key=None):
+    def _resolve_host(self, extend):
+        candidates = []
+        if extend:
+            candidates.append(str(extend).strip())
         try:
-            key = key or self._active_key
-            cipher = PKCS1_v1_5.new(key)
-            data = text.encode('utf-8') if isinstance(text, str) else text
-            chunk_size = key.size_in_bytes() - 11
-            cipher_text = b""
-            for offset in range(0, len(data), chunk_size):
-                cipher_text += cipher.encrypt(data[offset:offset + chunk_size])
-            return b64encode(cipher_text).decode('utf-8')
+            data = self.fetch(self.domain_url, headers=self.headers, timeout=10).json()
+            urls = data.get('url') if isinstance(data, dict) else None
+            if isinstance(urls, list):
+                candidates.extend(urls)
         except Exception as e:
-            print(f"RSA加密失败: {e}")
-            return ""
+            print(f"[spider] 域名配置获取失败，使用内置地址: {e}")
+        for c in candidates:
+            host = str(c or '').strip().rstrip('/')
+            if host.startswith(('http://', 'https://')):
+                return host
+        return self.fallback_host
 
-    # RSA 私钥解密实现（按密钥长度动态分块，密文长度异常时明确返回空）
-    def rsa_decrypt(self, text, key=None):
+    def _init_visitor(self):
         try:
-            if not text:
-                return ""
-            key = key or self._dec_key
-            cipher = PKCS1_v1_5.new(key)
-            raw_bytes = b64decode(text.encode('utf-8'))
-            block_size = key.size_in_bytes()
-            decrypted = b""
-            for offset in range(0, len(raw_bytes), block_size):
-                chunk = raw_bytes[offset:offset + block_size]
-                if len(chunk) != block_size:
-                    # 密文块长度与私钥不匹配（例如 1024 位密文用 2048 位私钥解）
-                    return ""
-                plain = cipher.decrypt(chunk, None)
-                if plain is None:
-                    return ""
-                decrypted += plain
-            return decrypted.decode('utf-8')
+            res = self.fetch(f"{self.host}/api/v1/app/user/visitorInfo",
+                             headers=self.headers, timeout=10).json() or {}
+            data = res.get('data') or {}
+            self.headers['token'] = data.get('token') or ''
+            if data.get('deviceid'):
+                self.headers['deviceId'] = str(data['deviceid'])
         except Exception as e:
-            print(f"RSA解密失败: {e}")
-            return ""
+            print(f"[spider] visitorInfo 失败: {e}")
 
-    # 统一封装：RSA 加密请求 + 解密响应，必要时自动尝试备用公钥
-    def _post_rsa(self, params):
-        plain = json.dumps(params)
-        for key in self._enc_keys:
-            enc = self.rsa_encrypt(plain, key)
-            if not enc:
-                continue
-            try:
-                res = self.post(
-                    f"{self.host}/api/v1/app/play/movieDetails",
-                    headers=self.headers,
-                    json={"key": enc}
-                ).json() or {}
-            except Exception as e:
-                print(f"movieDetails 请求失败: {e}")
-                continue
-            decrypted = self.rsa_decrypt(res.get('data', ''))
-            if decrypted:
-                self._active_key = key
-                try:
-                    return json.loads(decrypted)
-                except Exception as e:
-                    print(f"movieDetails 响应解析失败: {e}")
-                    return {}
-        if len(self._enc_keys) > 1:
-            print("[spider] 解密失败：若服务端使用1024位密钥，请把 privateKey_str 换成与 publicKey_str 配对的1024位私钥。")
-        return {}
+    def _post(self, path, payload=None):
+        return self.post(f"{self.host}{path}", headers=self.headers,
+                         json=payload if payload is not None else {}, timeout=12).json() or {}
+
+    def _get(self, path, params=None):
+        return self.fetch(f"{self.host}{path}", headers=self.headers,
+                          params=params, timeout=12).json() or {}
 
     def homeContent(self, filter):
-        res = self.post(f"{self.host}/api/v1/app/screen/screenType", headers=self.headers).json() or {}
-        result = {}
-        cate = {
-            "类型": "type",
-            "地区": "area",
-            "年份": "year"
-        }
+        res = self._post('/api/v1/app/screen/screenType')
+        cate = {'类型': 'type', '地区': 'area', '年份': 'year'}
         sort = {
             'key': 'sort',
             'name': '排序',
             'value': [{'n': '最新', 'v': 'NEWEST'}, {'n': '热门', 'v': 'HOT'}, {'n': '收藏', 'v': 'COLLECT'}]
         }
-        classes = []
-        filters = {}
+        classes, filters = [], {}
         for k in res.get('data') or []:
             if not k.get('id'):
                 continue
-            classes.append({
-                'type_name': k['name'],
-                'type_id': str(k['id'])
-            })
-            filters[str(k['id'])] = []
+            tid = str(k['id'])
+            classes.append({'type_name': k.get('name', ''), 'type_id': tid})
+            items = []
             for v in k.get('children') or []:
                 if v.get('name') in cate:
-                    filters[str(k['id'])].append({
+                    items.append({
                         'name': v['name'],
                         'key': cate[v['name']],
                         'value': [{'n': i['name'], 'v': i['name']} for i in v.get('children') or []]
                     })
-            filters[str(k['id'])].append(sort)
-        result['class'] = classes
-        result['filters'] = filters
-        return result
+            items.append(sort)
+            filters[tid] = items
+        print(f"[spider] homeContent host={self.host} 分类数={len(classes)}")
+        return {'class': classes, 'filters': filters}
 
     def homeVideoContent(self):
-        jdata = {
-            "condition": {
-                "sreecnTypeEnum": "NEWEST"
-            },
-            "pageNum": 1,
-            "pageSize": 40
-        }
-        res = self.post(f"{self.host}/api/v1/app/screen/screenMovie", headers=self.headers, json=jdata).json() or {}
-        return {'list': self.getlist((res.get('data') or {}).get('records') or [])}
+        groups = self._post('/api/v1/app/recommend/recommendList').get('data') or []
+        videos, seen = [], set()
+        for g in groups:
+            if g.get('id') is None:
+                continue
+            res = self._post('/api/v1/app/recommend/recommendSubList',
+                             {'condition': g['id'], 'pageNum': 1, 'pageSize': 40})
+            for item in (res.get('data') or {}).get('records') or []:
+                v = self.getlist([item])[0]
+                if v['vod_id'] not in seen:
+                    seen.add(v['vod_id'])
+                    videos.append(v)
+        return {'list': videos}
 
     def categoryContent(self, tid, pg, filter, extend):
-        # 保持最纯净的条件字段，移除任何空字符串占位，且不修改传入的 extend
         condition = {
-            'sreecnTypeEnum': 'NEWEST',
-            'typeId': int(tid) if str(tid).isdigit() else tid
+            'classify': '', 'region': '', 'sreecnTypeEnum': 'NEWEST',
+            'typeId': str(tid), 'year': '', 'area': '', 'type': ''
         }
-        if extend:
-            ext = dict(extend)
-            sort = ext.pop('sort', None)
-            if sort:
-                condition['sreecnTypeEnum'] = sort
-            for k, v in ext.items():
-                if v not in (None, ''):
-                    condition[k] = v
-
-        jdata = {
-            'condition': condition,
-            'pageNum': int(pg),
-            'pageSize': 40,
-        }
+        for k, v in (extend or {}).items():
+            if not v:
+                continue
+            if k == 'sort':
+                condition['sreecnTypeEnum'] = v
+            elif k in ('area', 'region'):
+                condition['region'] = v
+            elif k in ('type', 'classify'):
+                condition['classify'] = v
+            elif k == 'year':
+                condition['year'] = v
+        jdata = {'condition': condition, 'pageNum': int(pg), 'pageSize': 40}
         try:
-            res = self.post(f"{self.host}/api/v1/app/screen/screenMovie", headers=self.headers, json=jdata).json() or {}
+            res = self._post('/api/v1/app/screen/screenMovie', jdata)
             data = res.get('data') or {}
-            records = data.get('records') if isinstance(data, dict) else None
+            records = data.get('records') or []
             return {
-                'list': self.getlist(records or []),
-                'page': pg,
-                'pagecount': 9999,
+                'list': self.getlist(records),
+                'page': int(pg),
+                'pagecount': max(int(data.get('pages') or 1), int(pg)),
                 'limit': 40,
-                'total': 999999
+                'total': int(data.get('total') or len(records))
             }
         except Exception as e:
-            print(f"分类获取错误: {e}")
-            return {'list': [], 'page': pg}
+            print(f"[spider] categoryContent 错误: {e}")
+            return {'list': [], 'page': int(pg)}
 
     def detailContent(self, ids):
-        raw = ids[0].split('@@') if ids else []
-        vid = raw[0] if raw else ''
-        tid = raw[-1] if len(raw) > 1 else ''
-        try:
-            vid_int = int(vid)
-        except (ValueError, TypeError):
+        raw_id = str(ids[0]) if ids else ''
+        parts = raw_id.split('@@')
+        vid = parts[0]
+        type_id = parts[-1] if len(parts) > 1 else ''
+        if not vid:
             return {'list': []}
 
-        try:
-            res = self.post(f"{self.host}/api/v1/app/play/movieDesc",
-                            headers=self.headers,
-                            json={"id": vid_int, "typeId": tid}).json() or {}
-            v = res.get('data') or {}
-        except Exception as e:
-            print(f"影片详情获取错误: {e}")
-            v = {}
+        desc = self._post('/api/v1/app/play/movieDesc', {'id': vid, 'typeId': type_id}).get('data') or {}
+        play_params = {'id': vid, 'source': 0, 'typeId': type_id}
+        first = self._post('/api/v1/app/play/movieDetails', play_params).get('data') or {}
+        players = first.get('moviePlayerList') or []
 
         vod = {
-            'vod_id': ids[0],
-            'type_name': v.get('typeName') or v.get('typeId', ''),
-            'vod_year': v.get('year', ''),
-            'vod_area': v.get('area', ''),
-            'vod_actor': v.get('star', ''),
-            'vod_director': v.get('director', ''),
-            'vod_content': v.get('introduce', ''),
+            'vod_id': raw_id,
+            'vod_name': desc.get('name') or first.get('name', ''),
+            'vod_pic': desc.get('cover') or first.get('cover', ''),
+            'vod_year': desc.get('year', ''),
+            'vod_area': desc.get('area', ''),
+            'vod_actor': desc.get('star', ''),
+            'vod_director': desc.get('director', ''),
+            'vod_content': desc.get('introduce', ''),
             'vod_play_from': '',
             'vod_play_url': ''
         }
 
-        play_params = {
-            "id": vid_int,
-            "source": 0,
-            "typeId": tid
-        }
-        decrypted_play_data = self._post_rsa(play_params)
-        l = decrypted_play_data.get('moviePlayerList', [])
-        if not l:
-            return {'list': [vod]}
-
-        n = {str(i['id']): i.get('moviePlayerName', '') for i in l}
-
-        # 第一条线路
-        m = dict(play_params)
-        m.update({'playerId': l[0]['id']})
-        first = self._post_rsa(m)
-        pd = self.getv(m, first.get('episodeList', [])) if first else {}
-
-        # 其余线路并发获取（限制最大并发数）
-        if len(l) > 1:
-            with ThreadPoolExecutor(max_workers=min(len(l) - 1, 8)) as executor:
-                futures = {executor.submit(self.getd, play_params, player): player for player in l[1:]}
-                for future, player in futures.items():
-                    try:
-                        o, p = future.result()
-                        if p:
-                            pd.update(self.getv(o, p))
-                    except Exception as e:
-                        print(f"多线程请求失败: {e}")
-
-        w, e = [], []
-        for i, x in pd.items():
-            if x:
-                w.append(n.get(i, '未知线路'))
-                e.append(x)
-        vod['vod_play_from'] = '$$$'.join(w)
-        vod['vod_play_url'] = '$$$'.join(e)
+        play_from, play_url = [], []
+        for player in players:
+            pid = player.get('id')
+            if pid is None:
+                continue
+            pdata = first if pid == first.get('playerId') else \
+                self._post('/api/v1/app/play/movieDetails', {**play_params, 'playerId': pid}).get('data') or {}
+            episodes = pdata.get('episodeList') or []
+            if not episodes:
+                continue
+            names = []
+            for ep in episodes:
+                eid = ep.get('id')
+                if eid is None:
+                    continue
+                payload = {**play_params, 'playerId': pid, 'episodeId': eid}
+                names.append(f"{ep.get('episode') or '正片'}${self.e64(json.dumps(payload))}")
+            if names:
+                play_from.append(str(player.get('moviePlayerName') or f'线路{pid}'))
+                play_url.append('#'.join(names))
+        vod['vod_play_from'] = '$$$'.join(play_from)
+        vod['vod_play_url'] = '$$$'.join(play_url)
         return {'list': [vod]}
 
     def searchContent(self, key, quick, pg="1"):
-        jdata = {
-            "condition": {
-                "value": str(key)
-            },
-            "pageNum": int(pg),
-            "pageSize": 40
-        }
+        jdata = {'condition': {'value': str(key)}, 'pageNum': int(pg), 'pageSize': 40}
         try:
-            res = self.post(f"{self.host}/api/v1/app/search/searchMovie", headers=self.headers, json=jdata).json() or {}
-            return {'list': self.getlist((res.get('data') or {}).get('records') or []), 'page': pg}
+            res = self._post('/api/v1/app/search/searchMovie', jdata)
+            data = res.get('data') or {}
+            return {'list': self.getlist(data.get('records') or []), 'page': int(pg),
+                    'pagecount': int(data.get('pages') or 1), 'limit': 40,
+                    'total': int(data.get('total') or 0)}
         except Exception as e:
-            print(f"搜索请求失败: {e}")
-            return {'list': [], 'page': pg}
+            print(f"[spider] searchContent 错误: {e}")
+            return {'list': [], 'page': int(pg)}
 
     def playerContent(self, flag, id, vipFlags):
-        raw_id_str = self.d64(id)
-        if not raw_id_str:
-            return {'parse': 0, 'url': ''}
         try:
-            jdata = json.loads(raw_id_str)
+            payload = json.loads(self.d64(id))
         except Exception:
             return {'parse': 0, 'url': ''}
-        url_data = self._post_rsa(jdata)
-        playerUrl = url_data.get('url', '')
-        if not playerUrl:
+        if not isinstance(payload, dict):
             return {'parse': 0, 'url': ''}
-
+        data = self._post('/api/v1/app/play/movieDetails', payload).get('data') or {}
+        player_url = data.get('url') or ''
+        if not player_url:
+            return {'parse': 0, 'url': ''}
         try:
-            params = {'playerUrl': playerUrl, 'playerId': jdata.get('playerId', '')}
-            pd = self.fetch(f"{self.host}/api/v1/app/play/analysisMovieUrl",
-                            headers=self.headers, params=params).json() or {}
-            url = pd.get('data', '') or ''
+            ana = self._get('/api/v1/app/play/analysisMovieUrl',
+                            {'playerUrl': player_url, 'playerId': payload.get('playerId', '')})
+            url = ana.get('data') or ''
         except Exception as e:
-            print(f"解析流媒体直链失败: {e}")
-            url = ''
-        return {'parse': 0, 'url': url,
-                'header': {'User-Agent': 'okhttp/4.12.0'},
-                'danmaku': 'http://127.0.0.1:9978/proxy?do=diydanmu'}
+            print(f"[spider] analysisMovieUrl 错误: {e}")
+            url = player_url
+        return {'parse': 0, 'url': url, 'header': {'User-Agent': 'okhttp/4.12.0'}}
 
     def localProxy(self, param):
         pass
@@ -333,62 +244,37 @@ class Spider(Spider):
     def liveContent(self, url):
         pass
 
-    def gettk(self):
-        self.headers.update({'deviceId': self.getdid()})
-        try:
-            res = self.fetch(f"{self.host}/api/v1/app/user/visitorInfo", headers=self.headers).json() or {}
-            return (res.get('data') or {}).get('token', '')
-        except Exception:
-            return ""
-
     def getdid(self):
         did = self.getCache('ldid')
         if not did:
-            hex_chars = '0123456789abcdef'
-            did = ''.join(random.choice(hex_chars) for _ in range(16))
+            did = ''.join(random.choice('0123456789abcdef') for _ in range(16))
             self.setCache('ldid', did)
         return did
-
-    def getd(self, jdata, player):
-        x = dict(jdata)
-        x.update({'playerId': player['id']})
-        decrypted = self._post_rsa(x)
-        return x, decrypted.get('episodeList', []) if decrypted else []
-
-    def getv(self, d, c):
-        f = {str(d.get('playerId', '')): ''}
-        g = []
-        for i in c:
-            j = dict(d)
-            j.update({'episodeId': i['id']})
-            g.append(f"{i['episode']}${self.e64(json.dumps(j))}")
-        f[str(d.get('playerId', ''))] = '#'.join(g)
-        return f
 
     def getlist(self, data):
         videos = []
         for i in data:
-            if not i.get('id'):
+            if not isinstance(i, dict) or not i.get('id'):
                 continue
             videos.append({
                 'vod_id': f"{i['id']}@@{i.get('typeId', '')}",
                 'vod_name': i.get('name', ''),
                 'vod_pic': i.get('cover', ''),
                 'vod_year': i.get('year', ''),
-                'vod_remarks': i.get('totalEpisode', '')
+                'vod_remarks': '' if i.get('totalEpisode') is None else str(i['totalEpisode'])
             })
         return videos
 
     def e64(self, text):
         try:
-            return b64encode(text.encode('utf-8')).decode('utf-8')
+            return base64.urlsafe_b64encode(text.encode('utf-8')).decode('ascii').rstrip('=')
         except Exception:
             return ""
 
     def d64(self, encoded_text):
         try:
-            s = encoded_text.replace('-', '+').replace('_', '/')
-            s += '=' * (-len(s) % 4)
-            return b64decode(s.encode('utf-8')).decode('utf-8')
+            s = str(encoded_text)
+            s += '=' * ((4 - len(s) % 4) % 4)
+            return base64.urlsafe_b64decode(s.encode('ascii')).decode('utf-8')
         except Exception:
             return ""
