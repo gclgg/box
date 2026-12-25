@@ -261,9 +261,22 @@ class Spider(Spider):
                 'vod_name': i.get('name', ''),
                 'vod_pic': i.get('cover', ''),
                 'vod_year': i.get('year', ''),
-                'vod_remarks': '' if i.get('totalEpisode') is None else str(i['totalEpisode'])
+                'vod_remarks': self._remarks(i)
             })
         return videos
+
+    def _remarks(self, item):
+        """海报角标：电影(M16)不显示集数；剧集类显示「更新至X集」。"""
+        if str(item.get('typeId') or '') == 'M16':
+            return ''
+        ep = item.get('totalEpisode')
+        if ep is None or ep == '':
+            return ''
+        try:
+            n = int(ep)
+        except (ValueError, TypeError):
+            return ''
+        return f'更新至{n}集' if n > 0 else ''
 
     def e64(self, text):
         try:
