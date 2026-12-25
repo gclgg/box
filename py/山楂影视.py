@@ -229,13 +229,16 @@ class Spider(Spider):
         player_url = data.get('url') or ''
         if not player_url:
             return {'parse': 0, 'url': ''}
-        try:
-            ana = self._get('/api/v1/app/play/analysisMovieUrl',
-                            {'playerUrl': player_url, 'playerId': payload.get('playerId', '')})
-            url = ana.get('data') or ''
-        except Exception as e:
-            print(f"[spider] analysisMovieUrl 错误: {e}")
-            url = player_url
+        # 优先用源站原始 m3u8：分片完整且从 0 秒开始；
+        # analysisMovieUrl 的缓存中转地址会丢分片，部分播放器因此起点异常。
+        url = player_url
+        if not self.isVideoFormat(player_url):
+            try:
+                ana = self._get('/api/v1/app/play/analysisMovieUrl',
+                                {'playerUrl': player_url, 'playerId': payload.get('playerId', '')})
+                url = ana.get('data') or player_url
+            except Exception as e:
+                print(f"[spider] analysisMovieUrl 错误: {e}")
         return {'parse': 0, 'url': url, 'header': {'User-Agent': 'okhttp/4.12.0'}}
 
     def localProxy(self, param):
